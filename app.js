@@ -289,7 +289,7 @@ function onJSON(m) {
       pendingCode = null;
       S.paired = true; S.macName = m.name || 'Mac';
       S.displays = m.displays || 1; S.display = m.display || 0;
-      if (!load('nd_quality') && (S.base || '').startsWith('https')) S.quality = 'low';   // lighter over the internet
+      if (!load('nd_quality')) S.quality = S.h264 ? 'medium' : ((S.base || '').startsWith('https') ? 'low' : 'medium');   // JPEG over the internet: lighter
       showRemote();
       setStatus(S.gotFrame ? '' : `Connected to ${S.macName}. Waiting for screen…`);
       sendQuality();
