@@ -106,6 +106,7 @@ function onVideo(bytes) {
 }
 
 function onBinary(buf) {
+  send({ t: 'a' });                   // "got it" – the Mac never queues more than a few frames, so no lag build-up
   const bytes = new Uint8Array(buf);
   if (bytes[0] === 0xff) drawFrame(new Blob([bytes], { type: 'image/jpeg' }));   // JPEG fallback
   else if (bytes[0] === 1 || bytes[0] === 2) onVideo(bytes);
@@ -166,8 +167,51 @@ function connect(code) {
   pendingCode = code || null;
   tries = candidates(); tryIdx = 0;
   if (!tries.length && !pendingCode && !load('nd_find')) { showPair(); return; }   // fresh app: wait for a code
-  nextTry(++gen);
+  const g = ++gen;
+  // Direct mode first (USB cable / same Wi‑Fi): fastest, no internet. Takes ≤2.5 s to rule out.
+  probeDirect().then(d => {
+    if (g !== gen) return;
+    if (d) { tries = [d, ...tries.filter(t => t !== d)]; }
+    nextTry(g);
+  });
 }
+
+/* ---------------- direct mode ----------------
+   The Mac tells paired phones its local addresses. If one answers, we connect straight to it.
+   https pages (permanent link, iPhone) need the secure port + the one-time certificate setup;
+   the Android app can also use the plain port. */
+function directCandidates() {
+  let d = {};
+  try { d = JSON.parse(load('nd_direct') || '{}'); } catch {}
+  const tls = d.tls || [], plain = d.plain || [];
+  if (IS_APP) return [...plain, ...tls];
+  if (location.protocol === 'https:') return tls;
+  return [];                                   // page opened from the Mac on Wi‑Fi is already direct
+}
+
+function probeDirect() {
+  const list = directCandidates();
+  if (!list.length) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let left = list.length, done = false;
+    const ctrl = new AbortController();
+    const finish = v => { if (!done) { done = true; ctrl.abort(); resolve(v); } };
+    setTimeout(() => finish(null), 2500);
+    for (const b of list) {
+      fetch(b + '/ping', { signal: ctrl.signal, cache: 'no-store' })
+        .then(r => (r.ok ? finish(b) : null))
+        .catch(() => {})
+        .finally(() => { if (--left === 0) setTimeout(() => finish(null), 0); });
+    }
+  });
+}
+
+// While connected through the internet, check every 20 s whether direct mode became possible.
+setInterval(async () => {
+  if (!S.paired || S.via === 'direct' || !S.ws || S.ws.readyState !== 1 || document.hidden) return;
+  const d = await probeDirect();
+  if (d && S.via !== 'direct') { toast('⚡ Switching to direct connection…'); connect(); }
+}, 20000);
 
 async function nextTry(g) {
   if (g !== gen) return;
@@ -194,7 +238,7 @@ function openSocket(base, g) {
     opened = true; clearTimeout(timer); S.base = base;
     resetDecoder();
     S.h264 = await H264_READY;
-    const hello = { t: 'hello', name: deviceName(), h264: S.h264 };
+    const hello = { t: 'hello', name: deviceName(), h264: S.h264, ack: true };
     if (pendingCode) hello.code = pendingCode;
     else if (S.token) hello.token = S.token;
     else { showPair(); return; }
@@ -284,7 +328,10 @@ function onJSON(m) {
   switch (m.t) {
     case 'ok':
       S.token = m.token; save('nd_token', m.token);
-      if (S.base) save('nd_base', S.base);
+      S.via = m.via || 'internet';
+      if (m.direct) save('nd_direct', JSON.stringify(m.direct));
+      if (S.base && S.via !== 'direct') save('nd_base', S.base);   // remember the internet/Wi‑Fi address, not the cable one
+      if (S.via === 'direct' && IS_STATIC) toast('⚡ Direct connection – lowest lag');
       if (m.find) save('nd_find', m.find);
       pendingCode = null;
       S.paired = true; S.macName = m.name || 'Mac';
@@ -563,7 +610,7 @@ const SHEETS = {
       { label: '📥 Mac clipboard', msg: { t: 'clip_get' } },
       { label: '🔍 Reset zoom', fn: () => { S.zoom = 1; applyZoom(); } },
     ]],
-    [`Picture quality · ${S.h264 ? 'HD video' : 'basic mode'}`, Object.entries(QUALITY).map(([k, q]) => ({ label: q.label, sel: S.quality === k, fn: () => setQuality(k) }))],
+    [`Picture quality · ${S.h264 ? 'HD video' : 'basic mode'} · ${S.via === 'direct' ? '⚡ direct' : 'via internet'}`, Object.entries(QUALITY).map(([k, q]) => ({ label: q.label, sel: S.quality === k, fn: () => setQuality(k) }))],
     ['App', [
       ...(IS_ANDROID && !IS_APP ? [{ label: '🤖 Android app', fn: () => { location.href = 'NearDesk.apk'; } }] : []),
       { label: '⛶ Full screen', fn: fullScreen },
