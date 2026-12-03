@@ -32,10 +32,10 @@ if (HASH && !(CARRY && !STANDALONE)) history.replaceState(null, '', location.pat
 
 // w/q = JPEG fallback;  vw/br = H.264 video width and bitrate (bits per second)
 const QUALITY = {
-  low:    { w: 960,  fps: 30, q: 0.45, vw: 1280, br: 1_500_000, label: 'Data saver' },
-  medium: { w: 1280, fps: 30, q: 0.55, vw: 1600, br: 3_000_000, label: 'Balanced' },
-  high:   { w: 1920, fps: 30, q: 0.7,  vw: 2560, br: 6_000_000, label: 'Sharp' },
-  smooth: { w: 1280, fps: 60, q: 0.5,  vw: 1600, br: 5_000_000, label: 'Smooth 60 fps' },
+  low:    { w: 1280, fps: 24, q: 0.55, vw: 1600, br: 2_000_000,  label: 'Data saver' },
+  medium: { w: 1600, fps: 30, q: 0.72, vw: 2048, br: 4_500_000,  label: 'Balanced' },
+  high:   { w: 2048, fps: 30, q: 0.85, vw: 2880, br: 9_000_000,  label: 'Sharp' },
+  smooth: { w: 1600, fps: 60, q: 0.70, vw: 2240, br: 10_000_000, label: 'Smooth 60 fps' },
 };
 
 /* ---------- H.264 video (hardware decoding with WebCodecs) ----------
@@ -48,7 +48,7 @@ const H264_READY = (async () => {
     return !!r.supported;
   } catch { return false; }
 })();
-let decoder = null, decoderCodec = '', waitKey = true, videoFrames = 0;
+let decoder = null, decoderCodec = '', waitKey = true, videoFrames = 0, h264Errors = 0;
 
 function avcCodecString(annexB) {               // "avc1.PPCCLL" from the SPS
   for (let i = 0; i + 7 < annexB.length; i++) {
@@ -57,7 +57,7 @@ function avcCodecString(annexB) {               // "avc1.PPCCLL" from the SPS
       return 'avc1.' + h(annexB[i + 4]) + h(annexB[i + 5]) + h(annexB[i + 6]);
     }
   }
-  return 'avc1.42E01F';
+  return 'avc1.4D401F';
 }
 
 function resetDecoder() {
@@ -66,8 +66,13 @@ function resetDecoder() {
 }
 
 function videoFailed(why) {
-  console.warn('H.264 video failed, using JPEG:', why);
   resetDecoder();
+  if (++h264Errors < 3) {
+    console.warn('H.264 decoder hiccup, requesting keyframe:', why);
+    send({ t: 'keyframe' });
+    return;
+  }
+  console.warn('H.264 video failed, using JPEG:', why);
   S.h264 = false;
   send({ t: 'codec', h264: false });
 }
@@ -84,8 +89,10 @@ function onVideo(bytes) {
             if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
               canvas.width = f.displayWidth; canvas.height = f.displayHeight;
             }
+            ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(f, 0, 0);
             f.close();
+            h264Errors = 0;
             videoFrames++;
             if (!S.gotFrame) { S.gotFrame = true; setStatus(''); }
           },
@@ -116,7 +123,7 @@ const S = {
   ws: null, retry: 0, paired: false, gotFrame: false,
   token: load('nd_token'),
   mode: load('nd_mode') || 'touch',            // 'touch' = tap where you want; 'trackpad' = move a cursor
-  quality: load('nd_quality') || ((load('nd_base') || location.protocol).startsWith('https') ? 'low' : 'medium'),
+  quality: load('nd_quality') || 'medium',
   base: null,                                  // the Mac's address currently in use
   displays: 1, display: 0, macName: 'Mac',
   zoom: 1, panX: 0, panY: 0,
@@ -336,7 +343,7 @@ function onJSON(m) {
       pendingCode = null;
       S.paired = true; S.macName = m.name || 'Mac';
       S.displays = m.displays || 1; S.display = m.display || 0;
-      if (!load('nd_quality')) S.quality = S.h264 ? 'medium' : ((S.base || '').startsWith('https') ? 'low' : 'medium');   // JPEG over the internet: lighter
+      if (!load('nd_quality')) S.quality = S.via === 'direct' ? 'high' : 'medium';
       showRemote();
       setStatus(S.gotFrame ? '' : `Connected to ${S.macName}. Waiting for screen…`);
       sendQuality();
@@ -468,7 +475,7 @@ stage.addEventListener('touchmove', e => {
   if (ts.length === 1 && T.start && T.max === 1) {
     const p = { x: ts[0].clientX, y: ts[0].clientY };
     const dx = p.x - T.last.x, dy = p.y - T.last.y;
-    if (!T.moved && Math.hypot(p.x - T.start.x, p.y - T.start.y) > 8) {
+    if (!T.moved && Math.hypot(p.x - T.start.x, p.y - T.start.y) > 14) {
       T.moved = true;
       if (!T.handled) clearTimeout(T.longTimer);
       if (S.mode === 'touch' && !T.handled) { flush(); send({ t: 'down', ...norm(T.start.x, T.start.y) }); T.dragging = true; }
