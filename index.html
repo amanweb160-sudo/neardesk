@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NearDesk">
+<meta name="theme-color" content="#0b0d12">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>NearDesk</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section id="pair" class="screen">
+  <div class="card">
+    <img src="icon.svg" class="logo" alt="">
+    <h1>NearDesk</h1>
+    <p class="muted">Type the code shown in NearDesk on your Mac.</p>
+    <input id="code" maxlength="9" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX">
+    <div id="addrBox" class="addr hidden">
+      <details>
+        <summary>Same Wi‑Fi without internet?</summary>
+        <input id="addr" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Mac address, e.g. 192.168.1.5">
+      </details>
+    </div>
+    <a id="openApp" class="primary big hidden" href="#">📱 Open in NearDesk app</a>
+    <button id="pairBtn" class="primary">Connect</button>
+    <p id="pairMsg" class="msg"></p>
+    <a id="getApk" class="ghost hidden" href="NearDesk.apk" download="NearDesk.apk">🤖 Get the Android app</a>
+    <p id="iosTip" class="tip hidden">📲 Install on iPhone: tap <b>Share</b> <span class="share">⎙</span> then <b>Add to Home Screen</b>. Open NearDesk from your home screen and type the code.</p>
+    <p class="hint">Works on the same Wi‑Fi, or from anywhere when Internet access is on in NearDesk.</p>
+  </div>
+</section>
+
+<section id="remote" class="screen hidden">
+  <div id="stage">
+    <canvas id="screen" width="16" height="10"></canvas>
+    <div id="status" class="status">Connecting…</div>
+  </div>
+  <div id="sheet" class="sheet hidden"></div>
+  <nav id="bar">
+    <button data-act="keyboard"><span>⌨︎</span><small>Type</small></button>
+    <button data-act="mode" id="modeBtn"><span>☝︎</span><small>Touch</small></button>
+    <button data-act="keys"><span>⌘</span><small>Keys</small></button>
+    <button data-act="media"><span>♪</span><small>Media</small></button>
+    <button data-act="more"><span>⋯</span><small>More</small></button>
+  </nav>
+  <textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <input id="filePick" type="file" multiple class="hidden">
+</section>
+
+<div id="toast" class="toast hidden"></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
