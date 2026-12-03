@@ -30,12 +30,86 @@ if (CARRY) {
 }
 if (HASH && !(CARRY && !STANDALONE)) history.replaceState(null, '', location.pathname + location.search);
 
+// w/q = JPEG fallback;  vw/br = H.264 video width and bitrate (bits per second)
 const QUALITY = {
-  low:    { w: 960,  fps: 20, q: 0.45, label: 'Battery saver' },
-  medium: { w: 1280, fps: 30, q: 0.55, label: 'Balanced' },
-  high:   { w: 1920, fps: 30, q: 0.7,  label: 'Sharp' },
-  smooth: { w: 1280, fps: 60, q: 0.5,  label: 'Smooth 60 fps' },
+  low:    { w: 960,  fps: 30, q: 0.45, vw: 1280, br: 1_500_000, label: 'Data saver' },
+  medium: { w: 1280, fps: 30, q: 0.55, vw: 1600, br: 3_000_000, label: 'Balanced' },
+  high:   { w: 1920, fps: 30, q: 0.7,  vw: 2560, br: 6_000_000, label: 'Sharp' },
+  smooth: { w: 1280, fps: 60, q: 0.5,  vw: 1600, br: 5_000_000, label: 'Smooth 60 fps' },
 };
+
+/* ---------- H.264 video (hardware decoding with WebCodecs) ----------
+   Much sharper and smoother than JPEG at a fraction of the data. Needs a secure page
+   (https link or the Android app) and iPhone iOS 16.4+ / Android Chrome. Falls back to JPEG. */
+const H264_READY = (async () => {
+  try {
+    if (!window.isSecureContext || !('VideoDecoder' in window)) return false;
+    const r = await VideoDecoder.isConfigSupported({ codec: 'avc1.42E01F', optimizeForLatency: true });
+    return !!r.supported;
+  } catch { return false; }
+})();
+let decoder = null, decoderCodec = '', waitKey = true, videoFrames = 0;
+
+function avcCodecString(annexB) {               // "avc1.PPCCLL" from the SPS
+  for (let i = 0; i + 7 < annexB.length; i++) {
+    if (annexB[i] === 0 && annexB[i + 1] === 0 && annexB[i + 2] === 1 && (annexB[i + 3] & 0x1f) === 7) {
+      const h = b => b.toString(16).padStart(2, '0');
+      return 'avc1.' + h(annexB[i + 4]) + h(annexB[i + 5]) + h(annexB[i + 6]);
+    }
+  }
+  return 'avc1.42E01F';
+}
+
+function resetDecoder() {
+  try { decoder && decoder.state !== 'closed' && decoder.close(); } catch {}
+  decoder = null; decoderCodec = ''; waitKey = true;
+}
+
+function videoFailed(why) {
+  console.warn('H.264 video failed, using JPEG:', why);
+  resetDecoder();
+  S.h264 = false;
+  send({ t: 'codec', h264: false });
+}
+
+function onVideo(bytes) {
+  const key = bytes[0] === 1, data = bytes.subarray(1);
+  if (key) {
+    const codec = avcCodecString(data);
+    if (!decoder || codec !== decoderCodec) {
+      resetDecoder();
+      try {
+        decoder = new VideoDecoder({
+          output: f => {
+            if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
+              canvas.width = f.displayWidth; canvas.height = f.displayHeight;
+            }
+            ctx.drawImage(f, 0, 0);
+            f.close();
+            videoFrames++;
+            if (!S.gotFrame) { S.gotFrame = true; setStatus(''); }
+          },
+          error: e => videoFailed(e && e.message),
+        });
+        decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
+        decoderCodec = codec;
+      } catch (e) { return videoFailed(e && e.message); }
+    }
+  }
+  if (!decoder || (waitKey && !key)) return;
+  waitKey = false;
+  // Phone can't keep up (slow phone/battery saver): skip to the next keyframe instead of lagging.
+  if (decoder.decodeQueueSize > 6 && !key) { waitKey = true; send({ t: 'keyframe' }); return; }
+  try {
+    decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: performance.now() * 1000, data }));
+  } catch (e) { waitKey = true; send({ t: 'keyframe' }); }
+}
+
+function onBinary(buf) {
+  const bytes = new Uint8Array(buf);
+  if (bytes[0] === 0xff) drawFrame(new Blob([bytes], { type: 'image/jpeg' }));   // JPEG fallback
+  else if (bytes[0] === 1 || bytes[0] === 2) onVideo(bytes);
+}
 
 const S = {
   ws: null, retry: 0, paired: false, gotFrame: false,
@@ -113,12 +187,14 @@ function openSocket(base, g) {
   let ws;
   try { ws = new WebSocket(base.replace(/^http/, 'ws') + '/ws'); }
   catch { tryIdx++; return nextTry(g); }
-  ws.binaryType = 'blob';
+  ws.binaryType = 'arraybuffer';
   S.ws = ws;
   const timer = setTimeout(() => { if (!opened) try { ws.close(); } catch {} }, 7000);
-  ws.onopen = () => {
+  ws.onopen = async () => {
     opened = true; clearTimeout(timer); S.base = base;
-    const hello = { t: 'hello', name: deviceName() };
+    resetDecoder();
+    S.h264 = await H264_READY;
+    const hello = { t: 'hello', name: deviceName(), h264: S.h264 };
     if (pendingCode) hello.code = pendingCode;
     else if (S.token) hello.token = S.token;
     else { showPair(); return; }
@@ -126,7 +202,7 @@ function openSocket(base, g) {
   };
   ws.onmessage = e => {
     if (typeof e.data === 'string') { try { onJSON(JSON.parse(e.data)); } catch {} }
-    else drawFrame(e.data);
+    else onBinary(e.data);
   };
   ws.onclose = () => {
     clearTimeout(timer);
@@ -487,7 +563,7 @@ const SHEETS = {
       { label: '📥 Mac clipboard', msg: { t: 'clip_get' } },
       { label: '🔍 Reset zoom', fn: () => { S.zoom = 1; applyZoom(); } },
     ]],
-    ['Picture quality', Object.entries(QUALITY).map(([k, q]) => ({ label: q.label, sel: S.quality === k, fn: () => setQuality(k) }))],
+    [`Picture quality · ${S.h264 ? 'HD video' : 'basic mode'}`, Object.entries(QUALITY).map(([k, q]) => ({ label: q.label, sel: S.quality === k, fn: () => setQuality(k) }))],
     ['App', [
       ...(IS_ANDROID && !IS_APP ? [{ label: '🤖 Android app', fn: () => { location.href = 'NearDesk.apk'; } }] : []),
       { label: '⛶ Full screen', fn: fullScreen },
@@ -542,7 +618,11 @@ bar.addEventListener('click', e => {
   } else openSheet(act);
 });
 
-function sendQuality() { const q = QUALITY[S.quality]; send({ t: 'quality', w: q.w, fps: q.fps, q: q.q }); }
+function sendQuality() {
+  const q = QUALITY[S.quality];
+  send({ t: 'quality', w: q.w, fps: q.fps, q: q.q, vw: q.vw, br: q.br });
+  waitKey = true;
+}
 function setQuality(k) { S.quality = k; save('nd_quality', k); sendQuality(); renderSheet('more'); toast(`Quality: ${QUALITY[k].label}`); }
 function nextDisplay() {
   if (S.displays < 2) { toast('Your Mac has only one display'); return; }
