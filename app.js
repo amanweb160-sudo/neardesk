@@ -113,7 +113,8 @@ function onVideo(bytes) {
 }
 
 function onBinary(buf) {
-  send({ t: 'a' });                   // "got it" – the Mac never queues more than a few frames, so no lag build-up
+  if (rtcUp) return;                  // video is arriving peer-to-peer instead
+  sendWS({ t: 'a' });                   // "got it" – the Mac never queues more than a few frames, so no lag build-up
   const bytes = new Uint8Array(buf);
   if (bytes[0] === 0xff) drawFrame(new Blob([bytes], { type: 'image/jpeg' }));   // JPEG fallback
   else if (bytes[0] === 1 || bytes[0] === 2) onVideo(bytes);
@@ -156,7 +157,77 @@ function deviceName() {
    Where is the Mac?  1) the address that worked last time  2) the address this page came from
    3) auto-find: read the Mac's newest internet link from its secret ntfy.sh channel.        */
 
-function send(o) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); }
+// Controls go peer-to-peer (WebRTC data channel) when available, otherwise over the WebSocket.
+function send(o) {
+  if (rtcUp && dc && dc.readyState === 'open' && !String(o.t).startsWith('rtc_')) { dc.send(JSON.stringify(o)); return; }
+  sendWS(o);
+}
+function sendWS(o) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); }
+
+/* ---------------- WebRTC: peer-to-peer video + controls over UDP ----------------
+   Same technology as Google Meet / Discord. The Mac's helper (Pion WebRTC) offers a video
+   track and a control channel; congestion control keeps the stream at what the network can
+   carry. If peer-to-peer can't connect (some mobile networks), the WebSocket link keeps working. */
+const RTC_OK = 'RTCPeerConnection' in window;
+let pc = null, dc = null, rtcVideo = null, rtcUp = false;
+
+function rtcStop() {
+  rtcUp = false;
+  try { dc && dc.close(); } catch {}
+  try { pc && pc.close(); } catch {}
+  pc = null; dc = null;
+  if (rtcVideo) { try { rtcVideo.srcObject = null; } catch {} }
+}
+
+async function rtcOffer(sdp) {
+  rtcStop();
+  try {
+    pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] });
+    const myPc = pc;
+    pc.onicecandidate = e => { if (e.candidate) sendWS({ t: 'rtc_ice', c: e.candidate.toJSON() }); };
+    pc.ondatachannel = e => { dc = e.channel; };
+    pc.ontrack = e => {
+      try { e.receiver.jitterBufferTarget = 0; } catch {}      // show frames as soon as they arrive
+      try { e.receiver.playoutDelayHint = 0; } catch {}
+      if (!rtcVideo) {
+        rtcVideo = document.createElement('video');
+        rtcVideo.muted = true; rtcVideo.autoplay = true; rtcVideo.playsInline = true;
+        rtcVideo.setAttribute('playsinline', '');
+        rtcVideo.className = 'rtcvideo';
+        stage.insertBefore(rtcVideo, stage.firstChild);       // decoded by the phone, painted onto the canvas
+      }
+      rtcVideo.srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+      rtcVideo.play().catch(() => {});
+      paintRtc(myPc);
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc === myPc && ['failed', 'closed'].includes(myPc.connectionState)) rtcStop();
+    };
+    await pc.setRemoteDescription({ type: 'offer', sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendWS({ t: 'rtc_answer', sdp: pc.localDescription.sdp });
+  } catch (e) { console.warn('WebRTC setup failed', e); rtcStop(); }
+}
+
+function paintRtc(myPc) {
+  const v = rtcVideo;
+  const paint = () => {
+    if (!rtcUp || !v.videoWidth) return;
+    if (canvas.width !== v.videoWidth || canvas.height !== v.videoHeight) { canvas.width = v.videoWidth; canvas.height = v.videoHeight; }
+    ctx.drawImage(v, 0, 0);
+    videoFrames++;
+    if (!S.gotFrame) { S.gotFrame = true; setStatus(''); }
+  };
+  const alive = () => pc === myPc && rtcVideo === v;
+  if (v.requestVideoFrameCallback) {
+    const loop = () => { paint(); if (alive()) v.requestVideoFrameCallback(loop); };
+    v.requestVideoFrameCallback(loop);
+  } else {
+    const loop = () => { paint(); if (alive()) requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+}
 
 function candidates() {
   if (!IS_STATIC && location.protocol === 'http:') return [PAGE_ORIGIN];   // opened from the Mac on the same Wi‑Fi
@@ -243,6 +314,7 @@ function openSocket(base, g) {
   const timer = setTimeout(() => { if (!opened) try { ws.close(); } catch {} }, 7000);
   ws.onopen = async () => {
     opened = true; clearTimeout(timer); S.base = base;
+    rtcStop();
     resetDecoder();
     S.h264 = await H264_READY;
     const hello = { t: 'hello', name: deviceName(), h264: S.h264, ack: true };
@@ -347,6 +419,7 @@ function onJSON(m) {
       showRemote();
       setStatus(S.gotFrame ? '' : `Connected to ${S.macName}. Waiting for screen…`);
       sendQuality();
+      if (m.rtc && RTC_OK && S.h264) sendWS({ t: 'rtc_start' });   // try peer-to-peer video
       if (IS_IOS && !STANDALONE && location.protocol === 'https:') {
         history.replaceState(null, '', location.pathname + '#k=' +
           encodeURIComponent(JSON.stringify({ t: m.token, f: m.find, b: S.base })));
@@ -357,6 +430,10 @@ function onJSON(m) {
       if (m.reset) { S.token = null; save('nd_token', null); }
       S.paired = false; showPair(); pairMsg(m.m || 'Error');
       break;
+    case 'rtc_offer': rtcOffer(m.sdp); break;
+    case 'rtc_ice': if (pc && m.c) pc.addIceCandidate(m.c).catch(() => {}); break;
+    case 'rtc_up': rtcUp = true; resetDecoder(); toast('⚡ Peer-to-peer video'); break;
+    case 'rtc_down': rtcStop(); break;
     case 'displays': S.displays = m.n; S.display = m.i; if (m.n > 1) toast(`Showing display ${m.i + 1} of ${m.n}`); break;
     case 'status': if (!S.gotFrame) setStatus(m.m); else toast(m.m); break;
     case 'toast': toast(m.m); break;
@@ -617,7 +694,7 @@ const SHEETS = {
       { label: '📥 Mac clipboard', msg: { t: 'clip_get' } },
       { label: '🔍 Reset zoom', fn: () => { S.zoom = 1; applyZoom(); } },
     ]],
-    [`Picture quality · ${S.h264 ? 'HD video' : 'basic mode'} · ${S.via === 'direct' ? '⚡ direct' : 'via internet'}`, Object.entries(QUALITY).map(([k, q]) => ({ label: q.label, sel: S.quality === k, fn: () => setQuality(k) }))],
+    [`Picture quality · ${S.h264 ? 'HD video' : 'basic mode'} · ${rtcUp ? '⚡ peer-to-peer' : (S.via === 'direct' ? '⚡ direct' : 'via internet')}`, Object.entries(QUALITY).map(([k, q]) => ({ label: q.label, sel: S.quality === k, fn: () => setQuality(k) }))],
     ['App', [
       ...(IS_ANDROID && !IS_APP ? [{ label: '🤖 Android app', fn: () => { location.href = 'NearDesk.apk'; } }] : []),
       { label: '⛶ Full screen', fn: fullScreen },
