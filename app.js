@@ -600,6 +600,8 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------------- start ---------------- */
 updateModeBtn();
+// A QR link opened while the page is already open only changes the #part – reload to use it.
+window.addEventListener('hashchange', () => { if (/code=|k=/.test(location.hash)) location.reload(); });
 
 // Offline shell: lets the iPhone home-screen app open even after the Mac's link changes,
 // then auto-find connects it to the new link.

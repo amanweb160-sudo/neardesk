@@ -12,9 +12,9 @@
             <key>Precomposed</key><true/>
             <key>URL</key><string>https://amanweb160-sudo.github.io/neardesk/</string>
             <key>PayloadDisplayName</key><string>NearDesk app icon</string>
-            <key>PayloadIdentifier</key><string>com.neardesk.webclip.AA16D886-24AD-4E69-B50F-E5DDA3A7697B</string>
+            <key>PayloadIdentifier</key><string>com.neardesk.webclip.20BC5EF7-C8FC-422E-9F25-B7CFCDF24B56</string>
             <key>PayloadType</key><string>com.apple.webClip.managed</string>
-            <key>PayloadUUID</key><string>AA16D886-24AD-4E69-B50F-E5DDA3A7697B</string>
+            <key>PayloadUUID</key><string>20BC5EF7-C8FC-422E-9F25-B7CFCDF24B56</string>
             <key>PayloadVersion</key><integer>1</integer>
         </dict>
     </array>
@@ -23,7 +23,7 @@
     <key>PayloadIdentifier</key><string>com.neardesk.profile</string>
     <key>PayloadRemovalDisallowed</key><false/>
     <key>PayloadType</key><string>Configuration</string>
-    <key>PayloadUUID</key><string>44F47D70-3F70-4F82-A64E-A3D1D09F5F59</string>
+    <key>PayloadUUID</key><string>140470FB-25E9-4777-A49D-446015ACC5A6</string>
     <key>PayloadVersion</key><integer>1</integer>
 </dict>
 </plist>
